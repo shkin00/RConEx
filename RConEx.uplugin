@@ -1,0 +1,28 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "1.0",
+	"FriendlyName": "RConEx",
+	"Description": "Source RCON binary protocol server for dedicated server remote console access.",
+	"Category": "Networking",
+	"CreatedBy": "",
+	"CreatedByURL": "",
+	"DocsURL": "",
+	"MarketplaceURL": "",
+	"SupportURL": "",
+	"CanContainContent": false,
+	"IsBetaVersion": false,
+	"IsExperimentalVersion": false,
+	"Installed": true,
+	"Modules": [
+		{
+			"Name": "RConEx",
+			"Type": "Runtime",
+			"LoadingPhase": "Default",
+			"WhitelistTargets": [
+				"Server",
+				"Editor"
+			]
+		}
+	]
+}
