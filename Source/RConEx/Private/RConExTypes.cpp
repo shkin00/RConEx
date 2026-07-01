@@ -1,4 +1,4 @@
-#include "RConExTypes.h"
+﻿#include "RConExTypes.h"
 
 TArray<uint8> RConExEncodePacket(int32 RequestId, int32 Type, const FString& Body)
 {
