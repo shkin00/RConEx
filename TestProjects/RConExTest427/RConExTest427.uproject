@@ -1,0 +1,12 @@
+{
+	"FileVersion": 3,
+	"EngineAssociation": "4_24_custom",
+	"Category": "",
+	"Description": "Test host that compiles RConEx against the 4.27 engine. Built by TestProjects/Build-TestProjects.ps1.",
+	"Plugins": [
+		{
+			"Name": "RConEx",
+			"Enabled": true
+		}
+	]
+}

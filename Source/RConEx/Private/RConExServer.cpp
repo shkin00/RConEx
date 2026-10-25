@@ -65,7 +65,7 @@ void FRConExServer::StartListening(int32 Port, const FString& InPassword)
 		return;
 	}
 
-	TickerHandle = FTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateRaw(this, &FRConExServer::Tick), 0.0f);
+	TickerHandle = FRConExTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateRaw(this, &FRConExServer::Tick), 0.0f);
 
 	UE_LOG(LogRConEx, Log, TEXT("[RConEx] Listening on port %d"), Port);
 }
@@ -74,7 +74,7 @@ void FRConExServer::StopListening()
 {
 	if (TickerHandle.IsValid())
 	{
-		FTicker::GetCoreTicker().RemoveTicker(TickerHandle);
+		FRConExTicker::GetCoreTicker().RemoveTicker(TickerHandle);
 		TickerHandle.Reset();
 	}
 

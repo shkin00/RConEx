@@ -1,5 +1,7 @@
 ﻿#include "RConExTypes.h"
 
+#include "Misc/EngineVersionComparison.h"
+
 TArray<uint8> RConExEncodePacket(int32 RequestId, int32 Type, const FString& Body)
 {
 	FTCHARToUTF8 Converter(*Body);
@@ -79,7 +81,12 @@ ERConExExtractResult RConExTryExtractPacket(TArray<uint8>& InOutBuffer, FRConExP
 	OutPacket.Type = Type;
 	OutPacket.Body = Body;
 
+	// UE 5.4 replaced the bAllowShrinking bool with EAllowShrinking.
+#if UE_VERSION_OLDER_THAN(5, 4, 0)
 	InOutBuffer.RemoveAt(0, TotalPacketSize, false);
+#else
+	InOutBuffer.RemoveAt(0, TotalPacketSize, EAllowShrinking::No);
+#endif
 
 	return ERConExExtractResult::Success;
 }

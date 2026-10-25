@@ -2,13 +2,23 @@
 
 #include "CoreMinimal.h"
 #include "Containers/Ticker.h"
+#include "Misc/EngineVersionComparison.h"
 #include "RConExTypes.h"
 
 class FSocket;
 class UWorld;
 
+// UE 5.0 replaced FTicker with the thread-safe FTSTicker, whose handle has its own type.
+#if UE_VERSION_OLDER_THAN(5, 0, 0)
+using FRConExTicker = FTicker;
+using FRConExTickerHandle = FDelegateHandle;
+#else
+using FRConExTicker = FTSTicker;
+using FRConExTickerHandle = FTSTicker::FDelegateHandle;
+#endif
+
 // Owns a single non-blocking TCP listener implementing the Source RCON binary protocol.
-// Polled from FTicker each frame; only one client connection is allowed at a time.
+// Polled from the core ticker each frame; only one client connection is allowed at a time.
 class FRConExServer
 {
 public:
@@ -36,5 +46,5 @@ private:
 	bool bAuthenticated = false;
 
 	FString Password;
-	FDelegateHandle TickerHandle;
+	FRConExTickerHandle TickerHandle;
 };

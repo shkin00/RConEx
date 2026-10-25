@@ -75,3 +75,10 @@ Config/steamvr_ue_editor_app.json
 Config/SteamVRBindings
 Platforms/HoloLens/Config/HoloLensEngine.ini
 .vsconfig
+
+# Test projects: build products, and the copy of the plugin that Build-TestProjects.ps1 makes
+TestProjects/*/Binaries/
+TestProjects/*/Intermediate/
+TestProjects/*/Saved/
+TestProjects/*/DerivedDataCache/
+TestProjects/*/Plugins/

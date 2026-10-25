@@ -22,22 +22,21 @@ Deadside is the only user today. The plugin must build, unchanged, on both of it
 The versions come from each engine's `Engine/Build/Build.version`. When an API question comes up, read both engines'
 sources rather than relying on memory of either version.
 
-## Version-agnostic status
+## Engine version differences
 
-The current code builds only on 4.27. These breaks were found by reading the 5.8.4 sources, not by compiling:
+The same source builds on both engines, for the Server and Editor targets (see *Build and test*). Where an engine API
+differs, the code picks a version with `UE_VERSION_OLDER_THAN` from `Misc/EngineVersionComparison.h`, which both
+engines provide. Include that header in every file that uses the macro. The version boundaries were checked against
+the release tags in the 5.8 engine's git history:
 
-- `FTicker` no longer exists; 5.8 has `FTSTicker`. Its handle type is `FTSTicker::FDelegateHandle` (a `TWeakPtr`),
-  not `FDelegateHandle`, and `RemoveTicker` is static. Used in `RConExServer.h/.cpp`.
-- `TArray::RemoveAt(Index, Count, bool)` no longer exists. 5.8 takes `EAllowShrinking`, an `enum class` (so `false`
-  doesn't convert) that 4.27 doesn't have. Used in `RConExTypes.cpp`.
-- Both engines provide `Misc/EngineVersionComparison.h` (`UE_VERSION_OLDER_THAN(5, 0, 0)`) and
-  `ENGINE_MAJOR_VERSION` for version guards.
+- Ticker, `UE_VERSION_OLDER_THAN(5, 0, 0)`: `FTicker` before 5.0, `FTSTicker` from 5.0 on. `FTSTicker`'s handle type
+  is `FTSTicker::FDelegateHandle` (a `TWeakPtr`), and its `RemoveTicker` is static. `RConExServer.h` hides this behind
+  `FRConExTicker` / `FRConExTickerHandle`; use those rather than either engine type.
+- `TArray::RemoveAt` shrinking flag, `UE_VERSION_OLDER_THAN(5, 4, 0)`: a `bool` before 5.4, the `EAllowShrinking`
+  enum class from 5.4 on. 5.8's `RemoveAt` no longer accepts the `bool`. Used in `RConExTypes.cpp`.
 - `.uplugin`: keep `WhitelistTargets` and don't add `TargetAllowList`. 4.27's UBT reads only `WhitelistTargets`.
   5.8's UBT reads `TargetAllowList` and silently falls back to `WhitelistTargets`. Having both keys is a UBT error.
-- Everything else the plugin uses has the same signatures in 5.8.4: sockets and `FTcpSocketBuilder`,
-  `FOutputDevice::Serialize`, `GLog` add/remove, `GEngine->Exec`, `GetWorldContexts`, `FParse::Value`, and
-  `FTCHARToUTF8` / `UTF8_TO_TCHAR`. The two string helpers carry commented-out deprecation notes in 5.8 but still
-  compile.
+- `FTCHARToUTF8` and `UTF8_TO_TCHAR` carry commented-out deprecation notes in 5.8 but still compile.
 
 Behaviour differences in 5.8.4 (from reading the source, not observed at runtime):
 
@@ -56,9 +55,30 @@ Behaviour differences in 5.8.4 (from reading the source, not observed at runtime
 
 ## Build and test
 
-The repo has no host project, build script, automated tests or CI, and the build workflow is not settled yet. The
-plugin only compiles inside a host project (see above). Ask before assuming a host project, a UAT command or a test
-harness.
+`TestProjects/Build-TestProjects.ps1` is the build check. It compiles the plugin for the Server and Editor targets of
+two test projects, `RConExTest427` (4.27) and `RConExTest58` (5.8). Their target files copy Deadside's compile
+settings: V2 on 4.27, and on 5.8 V7 plus `IncludeOrderVersion` `Unreal5_8` (according to Deadside's CLAUDE.md, V7
+means C++20, strict conformance and several warnings treated as errors).
+
+```powershell
+.\TestProjects\Build-TestProjects.ps1                             # all four builds
+.\TestProjects\Build-TestProjects.ps1 -Engine 5.8 -Target Server  # a single build
+```
+
+- The script copies `RConEx.uplugin` and `Source\` from the working tree into each project's `Plugins\RConEx`
+  (gitignored). It then runs UBT with `-plugin=<that copy> -NoUBTMakefiles`. `-plugin=` limits the build to the
+  plugin's own modules, so engine modules are never rebuilt and the monolithic Server target compiles without
+  linking. If the plugin gains folders other than `Source\` (`Config\`, `Resources\`), add them to `$PluginItems`.
+- Logs go to `TestProjects\<project>\Saved\TestBuild\<target>.log`. Errors and warnings are echoed to the console,
+  and the exit code is 1 if any build fails. Engine roots default to this machine's paths (`-Engine427Root`,
+  `-Engine58Root`).
+- Don't build by passing `-plugin=` with this repo's path to a host project. 5.8's UBT finds no modules in a plugin
+  outside the project. 4.27's UBT loads a cached makefile, reports "Target is up to date" and compiles nothing.
+- The repo root is the plugin folder, so don't add top-level folders with names UBT reads as plugin content. 5.8 scans
+  a plugin's `Tests\` for target and module rules, and its `Build\` for automation projects. That is why the test
+  projects live under `TestProjects\`.
+- There are no runtime tests. The check proves the code compiles, not that it works, and it doesn't build Deadside
+  itself.
 
 ## Running
 
@@ -108,11 +128,11 @@ harness.
 ## File conventions
 
 - `.h` / `.cpp` files are UTF-8 **with** a BOM (added in commit `901d394`), and new C++ files need one too. All other
-  files (`.uplugin`, `.Build.cs`, `.ps1`, dotfiles, this file) have no BOM.
+  files (`.uplugin`, `.uproject`, `.Build.cs`, `.Target.cs`, `.ps1`, dotfiles, this file) have no BOM.
 - Every file uses LF line endings, even on Windows (`core.autocrlf=false`). `.gitattributes` forces CRLF only for
   `*.bat`.
-- All content is currently ASCII. Keep `Tools/Update-VendoredCopy.ps1` ASCII: it has no BOM and is written for
-  Windows PowerShell 5.1, which reads BOM-less scripts in the ANSI code page.
+- All content is currently ASCII. Keep the `.ps1` scripts ASCII: they have no BOM and are written for Windows
+  PowerShell 5.1, which reads BOM-less scripts in the ANSI code page.
 - Free functions and constants are prefixed with `RConEx` (`RConExEncodePacket`, `RConExMaxBodySize`). Wire constants
   live in the `RConExPacketType` namespace.
 
@@ -128,7 +148,8 @@ change the code here, commit, then re-vendor. Both Deadside working copies are S
 
 - `-Vcs Perforce|Svn` and `-Target <plugin folder>` are required. The folder is created if it is missing.
 - The script copies only what is committed at `-Revision` (default `HEAD`), using `git archive`. Uncommitted changes
-  are never copied. Every tracked file goes across, this one included (intended).
+  are never copied. `.gitattributes` marks `/TestProjects` and `/Tools` `export-ignore`, so a vendored copy holds the
+  plugin and this file only.
 - It makes the target match the export. SVN: edits, adds and deletes are scheduled in the working copy. Perforce:
   they go into a new pending changelist named `RConEx <short-sha>`, and an empty changelist is deleted. Without
   `-Submit`, everything is left for review.

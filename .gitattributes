@@ -10,3 +10,7 @@
 
 *.bat eol=crlf
 
+# Vendored copies (Tools/Update-VendoredCopy.ps1 exports with git archive) contain only the plugin.
+/TestProjects export-ignore
+/Tools export-ignore
+
