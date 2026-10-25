@@ -8,6 +8,6 @@ public class RConEx : ModuleRules
 
 		PublicDependencyModuleNames.AddRange(new string[] { "Core" });
 
-		PrivateDependencyModuleNames.AddRange(new string[] { "CoreUObject", "Sockets", "Networking" });
+		PrivateDependencyModuleNames.AddRange(new string[] { "CoreUObject", "Engine", "Sockets", "Networking" });
 	}
 }

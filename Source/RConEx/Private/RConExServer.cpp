@@ -2,8 +2,42 @@
 #include "RConExLog.h"
 
 #include "Common/TcpSocketBuilder.h"
+#include "Engine/Engine.h"
+#include "HAL/PlatformTLS.h"
+#include "Misc/OutputDevice.h"
+#include "Misc/OutputDeviceRedirector.h"
 #include "Sockets.h"
 #include "SocketSubsystem.h"
+
+namespace
+{
+	// Collects log output produced on the owning thread while a console command runs,
+	// so it can be sent back to the RCON client as the command response.
+	class FRConExOutputCapture : public FOutputDevice
+	{
+	public:
+		FRConExOutputCapture()
+			: OwnerThreadId(FPlatformTLS::GetCurrentThreadId())
+		{
+		}
+
+		virtual void Serialize(const TCHAR* V, ELogVerbosity::Type Verbosity, const FName& Category) override
+		{
+			if (FPlatformTLS::GetCurrentThreadId() != OwnerThreadId)
+			{
+				return;
+			}
+
+			Output += V;
+			Output += LINE_TERMINATOR;
+		}
+
+		FString Output;
+
+	private:
+		uint32 OwnerThreadId;
+	};
+}
 
 FRConExServer::FRConExServer()
 {
@@ -178,9 +212,8 @@ void FRConExServer::HandlePacket(const FRConExPacket& Packet)
 			break;
 		}
 
-		// TODO: dispatch command execution.
-		UE_LOG(LogRConEx, Log, TEXT("[RConEx] Received command: %s"), *Packet.Body);
-		SendPacket(Packet.RequestId, RConExPacketType::ResponseValue, TEXT(""));
+		UE_LOG(LogRConEx, Log, TEXT("[RConEx] Executing command: %s"), *Packet.Body);
+		SendPacket(Packet.RequestId, RConExPacketType::ResponseValue, ExecuteCommand(Packet.Body));
 		break;
 
 	default:
@@ -200,6 +233,58 @@ void FRConExServer::SendPacket(int32 RequestId, int32 Type, const FString& Body)
 
 	int32 BytesSent = 0;
 	ClientSocket->Send(Encoded.GetData(), Encoded.Num(), BytesSent);
+}
+
+FString FRConExServer::ExecuteCommand(const FString& Command)
+{
+	if (!GEngine)
+	{
+		return TEXT("No engine available to execute command");
+	}
+
+	UWorld* World = FindGameWorld();
+	if (!World)
+	{
+		return TEXT("No world available to execute command");
+	}
+
+	// Commands report results either through the Ar parameter of Exec or via UE_LOG.
+	// The capture is passed as Ar and also registered with GLog, so both kinds of
+	// output end up in the response. Exec runs synchronously on this thread, and the
+	// capture ignores other threads, which keeps unrelated log lines out of the reply.
+	// It is removed from GLog before it goes out of scope.
+	FRConExOutputCapture Capture;
+	if (GLog)
+	{
+		GLog->AddOutputDevice(&Capture);
+	}
+
+	GEngine->Exec(World, *Command, Capture);
+
+	if (GLog)
+	{
+		GLog->RemoveOutputDevice(&Capture);
+	}
+
+	return MoveTemp(Capture.Output);
+}
+
+UWorld* FRConExServer::FindGameWorld()
+{
+	if (!GEngine)
+	{
+		return nullptr;
+	}
+
+	for (const FWorldContext& Context : GEngine->GetWorldContexts())
+	{
+		if (Context.World() && (Context.WorldType == EWorldType::Game || Context.WorldType == EWorldType::PIE))
+		{
+			return Context.World();
+		}
+	}
+
+	return nullptr;
 }
 
 void FRConExServer::CloseConnection()

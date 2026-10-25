@@ -5,6 +5,7 @@
 #include "RConExTypes.h"
 
 class FSocket;
+class UWorld;
 
 // Owns a single non-blocking TCP listener implementing the Source RCON binary protocol.
 // Polled from FTicker each frame; only one client connection is allowed at a time.
@@ -24,6 +25,9 @@ private:
 	void PollActiveConnection();
 	void HandlePacket(const FRConExPacket& Packet);
 	void SendPacket(int32 RequestId, int32 Type, const FString& Body);
+	// Runs Command through GEngine->Exec on the game world and returns the captured output.
+	FString ExecuteCommand(const FString& Command);
+	static UWorld* FindGameWorld();
 	void CloseConnection();
 
 	FSocket* ListenSocket = nullptr;
