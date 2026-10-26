@@ -1,0 +1,16 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "1.0",
+	"FriendlyName": "RConExTestCommands",
+	"Description": "Console commands that TestProjects/Test-RConEx.ps1 sends over RCON. Used by the test projects only.",
+	"Category": "Testing",
+	"CanContainContent": false,
+	"Modules": [
+		{
+			"Name": "RConExTestCommands",
+			"Type": "Runtime",
+			"LoadingPhase": "Default"
+		}
+	]
+}

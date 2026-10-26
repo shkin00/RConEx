@@ -33,52 +33,77 @@ the release tags in the 5.8 engine's git history:
   is `FTSTicker::FDelegateHandle` (a `TWeakPtr`), and its `RemoveTicker` is static. `RConExServer.h` hides this behind
   `FRConExTicker` / `FRConExTickerHandle`; use those rather than either engine type.
 - `TArray::RemoveAt` shrinking flag, `UE_VERSION_OLDER_THAN(5, 4, 0)`: a `bool` before 5.4, the `EAllowShrinking`
-  enum class from 5.4 on. 5.8's `RemoveAt` no longer accepts the `bool`. Used in `RConExTypes.cpp`.
+  enum class from 5.4 on. 5.8's `RemoveAt` no longer accepts the `bool`. Wrapped in `RConExRemoveFront`
+  (`RConExTypes.cpp`); use that rather than passing a shrink flag yourself.
 - `.uplugin`: keep `WhitelistTargets` and don't add `TargetAllowList`. 4.27's UBT reads only `WhitelistTargets`.
   5.8's UBT reads `TargetAllowList` and silently falls back to `WhitelistTargets`. Having both keys is a UBT error.
 - `FTCHARToUTF8` and `UTF8_TO_TCHAR` carry commented-out deprecation notes in 5.8 but still compile.
 
-Behaviour differences in 5.8.4 (from reading the source, not observed at runtime):
+Behaviour differences in 5.8.4:
 
 - `FExec::Exec` is split into `Exec_Editor` / `Exec_Dev` / `Exec_Runtime`, and `Exec_Dev` is compiled out of
-  Shipping builds. If a target sets `bUseExecCommandsInShipping = false`, `Exec` `ensure`s and returns false. The
-  default is `true`, and Deadside's targets don't set it.
-- Command output loses its `UE_LOG` lines:
-  - `FRConExOutputCapture` is a buffered device, because `CanBeUsedOnMultipleThreads()` returns false.
-  - 5.8 starts a dedicated log thread at launch unless `-NoLogThread` is passed or perf threads are off
-    (`-onethread`, `-noperfthreads`, a single core). Dedicated servers are no longer excluded from this.
-  - Lines logged on the game thread are queued and delivered from the log thread, so the capture's thread filter
-    drops them, and `RemoveOutputDevice` doesn't flush. Only what a command writes to `Ar` reaches the client.
-  - Unbuffered devices (`CanBeUsedOnMultipleThreads()` returns true) are still called synchronously on the thread
-    that logs.
-  - In 4.27, buffered devices receive lines synchronously on the game thread, so the capture works there.
+  Shipping builds (from reading the source). If a target sets `bUseExecCommandsInShipping = false`, `Exec` `ensure`s
+  and returns false. The default is `true`, and Deadside's targets don't set it. Console variables and console
+  commands are handled in `UEngine::Exec` itself, so they still work in Shipping.
+- 5.8 runs a dedicated log thread, dedicated servers included, unless `-NoLogThread`, `-onethread` or
+  `-noperfthreads` is passed. GLog queues lines for *buffered* output devices and delivers them later from that
+  thread. *Unbuffered* devices (`CanBeUsedOnMultipleThreads()` returns true) are called synchronously on the thread
+  that logs, as buffered ones are on 4.27. `FRConExOutputCapture` is unbuffered for this reason. When it was
+  buffered, 5.8 replies were missing every `UE_LOG` line (observed by the `LogOutput` test). Other threads now call
+  its `Serialize`, so it must keep returning for them before it touches `Output`.
 
 ## Build and test
 
-`TestProjects/Build-TestProjects.ps1` is the build check. It compiles the plugin for the Server and Editor targets of
-two test projects, `RConExTest427` (4.27) and `RConExTest58` (5.8). Their target files copy Deadside's compile
-settings: V2 on 4.27, and on 5.8 V7 plus `IncludeOrderVersion` `Unreal5_8` (according to Deadside's CLAUDE.md, V7
-means C++20, strict conformance and several warnings treated as errors).
+There are two scripts in `TestProjects/`, both run from the repo root. Their engine roots default to this machine's
+paths (`-Engine427Root`, `-Engine58Root`).
 
 ```powershell
-.\TestProjects\Build-TestProjects.ps1                             # all four builds
-.\TestProjects\Build-TestProjects.ps1 -Engine 5.8 -Target Server  # a single build
+.\TestProjects\Build-TestProjects.ps1                             # compile check, 6 builds
+.\TestProjects\Build-TestProjects.ps1 -Engine 5.8 -Target Server  # a single target
+.\TestProjects\Test-RConEx.ps1                                    # runtime tests on both engines
+.\TestProjects\Test-RConEx.ps1 -Engine 5.8 -SkipBuild             # one engine, binaries from the last build
 ```
 
-- The script copies `RConEx.uplugin` and `Source\` from the working tree into each project's `Plugins\RConEx`
-  (gitignored). It then runs UBT with `-plugin=<that copy> -NoUBTMakefiles`. `-plugin=` limits the build to the
-  plugin's own modules, so engine modules are never rebuilt and the monolithic Server target compiles without
-  linking. If the plugin gains folders other than `Source\` (`Config\`, `Resources\`), add them to `$PluginItems`.
-- Logs go to `TestProjects\<project>\Saved\TestBuild\<target>.log`. Errors and warnings are echoed to the console,
-  and the exit code is 1 if any build fails. Engine roots default to this machine's paths (`-Engine427Root`,
-  `-Engine58Root`).
+**`Build-TestProjects.ps1`** compiles RConEx for the Server and Editor targets of two test projects, `RConExTest427`
+(4.27) and `RConExTest58` (5.8). It also builds the `RConExTestCommands` fixture plugin for the Editor target. The
+test projects' target files copy Deadside's compile settings: V2 on 4.27, and on 5.8 V7 plus `IncludeOrderVersion`
+`Unreal5_8` (according to Deadside's CLAUDE.md, V7 means C++20, strict conformance and several warnings treated as
+errors).
+
+- Each plugin's `<Name>.uplugin` and `Source\` are copied from the working tree into the project's `Plugins\`
+  (gitignored), then built with UBT `-plugin=<that copy> -NoUBTMakefiles`. `-plugin=` limits the build to that
+  plugin's modules, so engine modules are never rebuilt and the monolithic Server target compiles without linking.
+  If a plugin gains folders other than `Source\` (`Config\`, `Resources\`), extend the copy in `Copy-Plugin`.
+- 5.8's UBT loads an existing makefile despite `-NoUBTMakefiles` (in `BuildMode.cs` the flag gates only the preload).
+  A makefile left by one plugin's build makes the next one report "Target is up to date" without compiling, so the
+  script deletes the test project's `Makefile.bin` files before each build.
+- Logs go to `TestProjects\<project>\Saved\TestBuild\<target>-<plugin>.log`. Errors and warnings are echoed to the
+  console, and the exit code is 1 if any build fails.
+
+**`Test-RConEx.ps1`** builds the Editor targets and starts `UE4Editor-Cmd` / `UnrealEditor-Cmd` on each test project
+as a dedicated server (`-server -nullrhi -unattended`, random ports and password). It waits until RConEx answers a
+command, which needs the world (`/Engine/Maps/Entry`) to be loaded. It then runs the tests with its own RCON client
+and kills the server's process tree. The tests are `Reconnect`, `Auth`, `ArOutput`, `LogOutput`, `WrongPassword`,
+`LongReply` and `AuthSequence`; the script's help describes each. They send the fixture's commands
+`RConExTest.Ar`, `RConExTest.Log` and `RConExTest.Long`.
+
+- The server log goes to `TestProjects\<project>\Saved\TestRun\Server.log`. The exit code is 1 if a test fails or a
+  server doesn't start.
+- Never add `-NoLogThread` to the server: it turns off the 5.8 log thread that `LogOutput` checks.
+- `RConExTest58.uproject` sets `DisableEnginePluginsByDefault`. On this 5.8 engine the binaries of default engine
+  plugins that Deadside disables (`PerforceSourceControl` and others) are stale, and the server exits when it can't
+  load them.
+- The server allows one client at a time and notices a closed connection on its next tick, so the client waits a
+  second after each disconnect.
+
+For both:
+
 - Don't build by passing `-plugin=` with this repo's path to a host project. 5.8's UBT finds no modules in a plugin
   outside the project. 4.27's UBT loads a cached makefile, reports "Target is up to date" and compiles nothing.
 - The repo root is the plugin folder, so don't add top-level folders with names UBT reads as plugin content. 5.8 scans
   a plugin's `Tests\` for target and module rules, and its `Build\` for automation projects. That is why the test
   projects live under `TestProjects\`.
-- There are no runtime tests. The check proves the code compiles, not that it works, and it doesn't build Deadside
-  itself.
+- Neither script builds or runs Deadside itself.
 
 ## Running
 
@@ -94,17 +119,26 @@ means C++20, strict conformance and several warnings treated as errors).
 
 - `FRConExModule` parses the flags and owns a `TUniquePtr<FRConExServer>`. `ShutdownModule` tears it down.
 - `FRConExServer` has no thread. It uses a non-blocking listen socket built with `FTcpSocketBuilder` and is polled
-  from the core ticker on the game thread. Each tick it: accepts a connection -> drains all pending data into
-  `RecvBuffer` -> extracts complete packets in a loop -> `HandlePacket`. Handlers, command execution included, run
-  inside the engine tick, so anything that blocks stalls the frame.
+  from the core ticker on the game thread. Each tick it: accepts a connection -> sends what is left in `SendBuffer`
+  -> reads with `Recv` into `RecvBuffer` until it returns no data -> extracts complete packets in a loop ->
+  `HandlePacket`. Handlers, command execution included, run inside the engine tick, so anything that blocks stalls
+  the frame.
+- `Recv` returning false is how a disconnect shows up. Don't decide whether to read with `HasPendingData`: it reports
+  0 bytes both when nothing is waiting and when the client has closed the connection. Gating on it once left the
+  server refusing every client after the first one disconnected.
 - One client at a time. Further connections are accepted and closed immediately. Per-connection state
-  (`RecvBuffer`, `bAuthenticated`) is reset in `CloseConnection`. A handler may close the connection, so the
-  extract loop re-checks `ClientSocket` after every `HandlePacket`.
+  (`RecvBuffer`, `SendBuffer`, `bAuthenticated`) is reset in `CloseConnection`. A handler may close the connection,
+  so the extract loop re-checks `ClientSocket` after every `HandlePacket`.
+- Everything sent goes through `QueueSend`, which appends to `SendBuffer` and sends until the non-blocking socket
+  would block (`SE_EWOULDBLOCK`); later ticks send the rest. Any other send error closes the connection, and so does
+  more than 1 MiB waiting (`RConExMaxPendingSendSize`).
 - `ExecuteCommand` runs the command synchronously with `GEngine->Exec` on the world returned by `FindGameWorld` (the
   first world context of type `Game` or `PIE`). Without such a world (for example, the editor with no PIE running)
   it replies `No world available to execute command`. Output is collected by `FRConExOutputCapture`, which is passed
   as `Ar` and also added to `GLog` for the duration of the call. It keeps only lines from the thread that created it,
-  which keeps other threads' logging out of the reply (see the 5.8 caveat above).
+  which keeps other threads' logging out of the reply, and it is unbuffered so GLog delivers lines during the call
+  (see the 5.8 section above). Console variables and commands flagged `ECVF_Cheat` are rejected in Shipping builds on
+  both engines (`DISABLE_CHEAT_CVARS`), so RCON can't run them there.
 - `RConExTypes` is the wire codec and doesn't depend on sockets. `RConExTryExtractPacket` returns
   `NeedMoreData` / `Success` / `Oversized` and removes bytes from the buffer only on `Success`.
 
@@ -115,15 +149,21 @@ means C++20, strict conformance and several warnings treated as errors).
 - Type `2` is `ExecCommand` when the client sends it and `AuthResponse` when the server sends it.
   `RConExPacketType` defines both names with the same value, so both can't appear as case labels in one `switch`
   (duplicate case value).
-- Auth: the body is compared with the password. On success the server replies `AuthResponse` with the client's
-  RequestId. On failure it replies `AuthResponse` with RequestId `-1` and closes the connection. An `ExecCommand`
-  before auth closes the connection without a reply. Unknown types are logged and ignored.
-- Incoming `Size` must be between `RConExPacketHeaderSize + 2` and `RConExMaxPacketSize` (body up to 4096 bytes).
-  Anything else, too small or negative included, comes back as `Oversized` and the connection is closed.
-- A command's whole output goes back as one `ResponseValue` packet. Three things aren't handled yet:
-  - `RConExEncodePacket` doesn't enforce `RConExMaxBodySize`.
-  - Nothing splits long output into several packets.
-  - `SendPacket` doesn't retry a partial send on the non-blocking socket.
+- Auth: the body is compared with the password. The server first sends an empty `ResponseValue` with the client's
+  RequestId, as Valve's servers do, then `AuthResponse`. On success that carries the client's RequestId. On failure it
+  carries `-1`, and the connection is closed. An `ExecCommand` or `ResponseValue` before auth closes the connection
+  without a reply. Unknown types are logged and ignored.
+- Replies (`RConExEncodeResponse`) are split into as many `ResponseValue` packets as needed, all with the command's
+  RequestId. Each has a Size of at most 4096 (`RConExMaxResponseSize`, Valve's limit), and no split falls inside a
+  UTF-8 character. An empty reply is one empty packet.
+- End of reply: an empty `ResponseValue` from the client is echoed back with its RequestId. Requests are answered in
+  order, so clients send one after a command to learn where the reply ends (Valve's workaround for multiple-packet
+  responses). Valve's servers send one more packet after the echo; RConEx doesn't.
+- Incoming `Size` must be between `RConExPacketHeaderSize + 2` and `RConExMaxPacketSize` (body up to 4096 bytes), a
+  little more lenient than Valve's 4096 limit. Anything else, too small or negative included, comes back as
+  `Oversized` and the connection is closed.
+- Reference: Valve's "Source RCON Protocol" page on developer.valvesoftware.com. It blocks scripted fetches, so save
+  it from a browser when you need to quote it.
 
 ## File conventions
 

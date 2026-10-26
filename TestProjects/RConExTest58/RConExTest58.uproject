@@ -3,9 +3,14 @@
 	"EngineAssociation": "",
 	"Category": "",
 	"Description": "Test host that compiles RConEx against the 5.8 engine. Built by TestProjects/Build-TestProjects.ps1.",
+	"DisableEnginePluginsByDefault": true,
 	"Plugins": [
 		{
 			"Name": "RConEx",
+			"Enabled": true
+		},
+		{
+			"Name": "RConExTestCommands",
 			"Enabled": true
 		}
 	]

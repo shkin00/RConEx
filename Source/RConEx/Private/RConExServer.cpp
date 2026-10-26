@@ -6,11 +6,15 @@
 #include "HAL/PlatformTLS.h"
 #include "Misc/OutputDevice.h"
 #include "Misc/OutputDeviceRedirector.h"
+#include "Net/Common/Sockets/SocketErrors.h"
 #include "Sockets.h"
 #include "SocketSubsystem.h"
 
 namespace
 {
+	// A client that doesn't read its replies is disconnected once this much is waiting to be sent.
+	constexpr int32 RConExMaxPendingSendSize = 1024 * 1024;
+
 	// Collects log output produced on the owning thread while a console command runs,
 	// so it can be sent back to the RCON client as the command response.
 	class FRConExOutputCapture : public FOutputDevice
@@ -30,6 +34,14 @@ namespace
 
 			Output += V;
 			Output += LINE_TERMINATOR;
+		}
+
+		// Makes GLog call Serialize directly on the thread that logs instead of queueing the line: UE 5 delivers queued
+		// lines from its own log thread, after the command has returned. Other threads now call Serialize too, so it
+		// must keep returning for them before it touches Output.
+		virtual bool CanBeUsedOnMultipleThreads() const override
+		{
+			return true;
 		}
 
 		FString Output;
@@ -91,6 +103,7 @@ void FRConExServer::StopListening()
 bool FRConExServer::Tick(float DeltaTime)
 {
 	AcceptNewConnection();
+	FlushSendBuffer();
 	PollActiveConnection();
 	return true;
 }
@@ -133,29 +146,26 @@ void FRConExServer::PollActiveConnection()
 		return;
 	}
 
-	if (ClientSocket->GetConnectionState() == ESocketConnectionState::SCS_ConnectionError)
+	// Recv returns false once the client has closed the connection (or on a socket error), and true with no bytes when
+	// nothing is waiting. HasPendingData can't decide whether to read: a closed connection has no pending bytes either.
+	constexpr int32 ChunkSize = 4096;
+	uint8 Chunk[ChunkSize];
+	for (;;)
 	{
-		UE_LOG(LogRConEx, Log, TEXT("[RConEx] Client disconnected"));
-		CloseConnection();
-		return;
-	}
-
-	uint32 PendingDataSize = 0;
-	while (ClientSocket->HasPendingData(PendingDataSize) && PendingDataSize > 0)
-	{
-		const int32 Offset = RecvBuffer.Num();
-		RecvBuffer.SetNumUninitialized(Offset + PendingDataSize);
-
 		int32 BytesRead = 0;
-		if (!ClientSocket->Recv(RecvBuffer.GetData() + Offset, PendingDataSize, BytesRead) || BytesRead <= 0)
+		if (!ClientSocket->Recv(Chunk, ChunkSize, BytesRead))
 		{
-			RecvBuffer.SetNum(Offset);
 			UE_LOG(LogRConEx, Log, TEXT("[RConEx] Client disconnected"));
 			CloseConnection();
 			return;
 		}
 
-		RecvBuffer.SetNum(Offset + BytesRead);
+		if (BytesRead == 0)
+		{
+			break;
+		}
+
+		RecvBuffer.Append(Chunk, BytesRead);
 	}
 
 	for (;;)
@@ -190,6 +200,8 @@ void FRConExServer::HandlePacket(const FRConExPacket& Packet)
 	switch (Packet.Type)
 	{
 	case RConExPacketType::Auth:
+		// Valve's servers answer a login with an empty SERVERDATA_RESPONSE_VALUE first, then the AUTH_RESPONSE.
+		SendPacket(Packet.RequestId, RConExPacketType::ResponseValue, TEXT(""));
 		if (Packet.Body == Password)
 		{
 			bAuthenticated = true;
@@ -213,7 +225,20 @@ void FRConExServer::HandlePacket(const FRConExPacket& Packet)
 		}
 
 		UE_LOG(LogRConEx, Log, TEXT("[RConEx] Executing command: %s"), *Packet.Body);
-		SendPacket(Packet.RequestId, RConExPacketType::ResponseValue, ExecuteCommand(Packet.Body));
+		SendResponse(Packet.RequestId, ExecuteCommand(Packet.Body));
+		break;
+
+	case RConExPacketType::ResponseValue:
+		// Clients send an empty SERVERDATA_RESPONSE_VALUE after a command to find where its reply ends: requests are
+		// answered in order, so echoing it back marks the end.
+		if (!bAuthenticated)
+		{
+			UE_LOG(LogRConEx, Warning, TEXT("[RConEx] Request received before authentication, closing connection"));
+			CloseConnection();
+			break;
+		}
+
+		SendPacket(Packet.RequestId, RConExPacketType::ResponseValue, TEXT(""));
 		break;
 
 	default:
@@ -224,15 +249,55 @@ void FRConExServer::HandlePacket(const FRConExPacket& Packet)
 
 void FRConExServer::SendPacket(int32 RequestId, int32 Type, const FString& Body)
 {
+	QueueSend(RConExEncodePacket(RequestId, Type, Body));
+}
+
+void FRConExServer::SendResponse(int32 RequestId, const FString& Body)
+{
+	QueueSend(RConExEncodeResponse(RequestId, Body));
+}
+
+void FRConExServer::QueueSend(const TArray<uint8>& Data)
+{
 	if (!ClientSocket)
 	{
 		return;
 	}
 
-	const TArray<uint8> Encoded = RConExEncodePacket(RequestId, Type, Body);
+	SendBuffer.Append(Data);
+	if (SendBuffer.Num() > RConExMaxPendingSendSize)
+	{
+		UE_LOG(LogRConEx, Warning, TEXT("[RConEx] Client is not reading its replies, closing connection"));
+		CloseConnection();
+		return;
+	}
 
-	int32 BytesSent = 0;
-	ClientSocket->Send(Encoded.GetData(), Encoded.Num(), BytesSent);
+	FlushSendBuffer();
+}
+
+void FRConExServer::FlushSendBuffer()
+{
+	while (ClientSocket && SendBuffer.Num() > 0)
+	{
+		int32 BytesSent = 0;
+		if (!ClientSocket->Send(SendBuffer.GetData(), SendBuffer.Num(), BytesSent))
+		{
+			// The socket is non-blocking: when its send buffer is full, the rest goes out on a later tick.
+			if (ISocketSubsystem::Get()->GetLastErrorCode() != SE_EWOULDBLOCK)
+			{
+				UE_LOG(LogRConEx, Log, TEXT("[RConEx] Client disconnected"));
+				CloseConnection();
+			}
+			return;
+		}
+
+		if (BytesSent <= 0)
+		{
+			return;
+		}
+
+		RConExRemoveFront(SendBuffer, BytesSent);
+	}
 }
 
 FString FRConExServer::ExecuteCommand(const FString& Command)
@@ -297,5 +362,6 @@ void FRConExServer::CloseConnection()
 	}
 
 	RecvBuffer.Reset();
+	SendBuffer.Reset();
 	bAuthenticated = false;
 }

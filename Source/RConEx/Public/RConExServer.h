@@ -35,6 +35,12 @@ private:
 	void PollActiveConnection();
 	void HandlePacket(const FRConExPacket& Packet);
 	void SendPacket(int32 RequestId, int32 Type, const FString& Body);
+	// Sends Body as SERVERDATA_RESPONSE_VALUE packets, split when it is too long for one.
+	void SendResponse(int32 RequestId, const FString& Body);
+	// Queues Data for the client and sends what the socket takes now; Tick sends the rest.
+	void QueueSend(const TArray<uint8>& Data);
+	// Sends queued data until the socket would block. Closes the connection on any other error.
+	void FlushSendBuffer();
 	// Runs Command through GEngine->Exec on the game world and returns the captured output.
 	FString ExecuteCommand(const FString& Command);
 	static UWorld* FindGameWorld();
@@ -43,6 +49,7 @@ private:
 	FSocket* ListenSocket = nullptr;
 	FSocket* ClientSocket = nullptr;
 	TArray<uint8> RecvBuffer;
+	TArray<uint8> SendBuffer;
 	bool bAuthenticated = false;
 
 	FString Password;
